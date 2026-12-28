@@ -1,0 +1,15 @@
+{
+  "name": "dashcam-multiview",
+  "private": true,
+  "description": "Dev tooling only; the app itself has no dependencies and runs from file://.",
+  "scripts": {
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix"
+  },
+  "devDependencies": {
+    "@eslint/css": "^2.0.1",
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
+  }
+}
