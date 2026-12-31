@@ -301,4 +301,52 @@ select option { background: var(--panel-2); }
   box-shadow: 0 10px 30px rgba(0,0,0,.5); max-width: 80vw;
 }
 
+/* ---------- Responsive shell ----------
+   Breakpoints are viewport widths and allow for the default 115% interface zoom.
+   The preview canvas already sizes itself to whatever room the viewer gets. */
+.transport { flex-wrap: wrap; row-gap: 8px; }
+
+@media (max-width: 1500px) {
+  .app { grid-template-columns: 224px minmax(0, 1fr) 264px; }
+  .brand-sub { display: none; }
+}
+
+/* Clips become a horizontal strip above the preview so the stage keeps its width. */
+@media (max-width: 1200px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr) 264px;
+    grid-template-rows: 56px auto minmax(0, 1fr);
+    grid-template-areas: "top top" "left left" "stage right";
+  }
+  .sidebar-left { flex-direction: row; align-items: center; overflow: hidden; border-right: 0; border-bottom: 1px solid var(--line); }
+  .sidebar-left .panel-head { flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 4px 8px 16px; }
+  .session-list { flex-direction: row; overflow-x: auto; padding: 8px 10px; flex: 1; min-width: 0; }
+  .session { width: 220px; flex: none; }
+}
+
+/* Single column: the page scrolls, settings follow below the preview. */
+@media (max-width: 820px) {
+  .app {
+    height: auto;
+    min-height: calc(100vh / var(--ui-scale, 1));
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 56px auto auto auto;
+    grid-template-areas: "top" "left" "stage" "right";
+  }
+  .viewer { flex: none; height: calc(60vh / var(--ui-scale, 1)); min-height: 240px; padding: 8px; }
+  .sidebar-right { border-left: 0; border-top: 1px solid var(--line); overflow: visible; }
+  .topbar { gap: 12px; padding: 0 12px; }
+  .topbar-title { display: none; }
+  .topbar-actions { margin-left: auto; }
+  .transport { gap: 10px; padding: 8px 12px; }
+  .transport-right { margin-left: 0; flex-wrap: wrap; row-gap: 8px; }
+  .timeline-wrap { padding: 4px 12px 10px; }
+}
+
+@media (max-width: 560px) {
+  .brand-name { display: none; }
+  .topbar-actions .btn span { display: none; }
+  .topbar-actions .btn { padding: 0 10px; }
+}
+
 [hidden] { display: none !important; }
