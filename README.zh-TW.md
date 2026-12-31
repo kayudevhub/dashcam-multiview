@@ -37,7 +37,7 @@ Tesla 的行車紀錄影像**畫面上沒有時間戳記**。錄影時間只寫�
 1. 下載或 clone 這個 repository。
 
    ```bash
-   git clone https://github.com/CCLHUB222/dashcam-multiview.git
+   git clone https://github.com/kayudevhub/dashcam-multiview.git
    ```
 
 2. 用 Chrome 或 Edge 開啟 `index.html`（直接點兩下即可，不需要架設伺服器）。

@@ -54,7 +54,7 @@ into one shareable file.
 1. Download or clone this repository.
 
    ```bash
-   git clone https://github.com/CCLHUB222/dashcam-multiview.git
+   git clone https://github.com/kayudevhub/dashcam-multiview.git
    ```
 
 2. Open `index.html` in Chrome or Edge (double-clicking the file works; no web server needed).
