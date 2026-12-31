@@ -61,7 +61,7 @@
     return childBoxes(bytes, view, parent.data, parent.end).find((b) => b.type === type) || null;
   }
 
-  function parseVideoTrack(bytes, view, mdia) {
+  function parseVideoTrack(bytes, view, mdia, fileSize) {
     const mdhd = findChild(bytes, view, mdia, 'mdhd');
     const version = bytes[mdhd.data];
     const timescale = view.getUint32(mdhd.data + (version === 1 ? 20 : 12));
@@ -88,6 +88,9 @@
     const stsz = boxes.stsz;
     const constantSize = view.getUint32(stsz.data + 4);
     const sampleCount = view.getUint32(stsz.data + 8);
+    // The count sizes every table and loop below, so it must be one the file can really hold.
+    const maxSamples = constantSize ? fileSize / constantSize : (stsz.end - stsz.data - 12) / 4;
+    if (sampleCount > maxSamples) throw new Error(TCV.t('error.mp4Structure', { type: 'stsz' }));
     const sizes = new Uint32Array(sampleCount);
     for (let i = 0; i < sampleCount; i++) {
       sizes[i] = constantSize || view.getUint32(stsz.data + 12 + i * 4);
@@ -138,6 +141,8 @@
       const p = boxes.stsc.data + 8 + e * 12;
       const firstChunk = view.getUint32(p);
       const perChunk = view.getUint32(p + 4);
+      // Empty chunks never advance `sample`, so a huge run of them would loop for minutes.
+      if (perChunk === 0) continue;
       const nextFirst = e + 1 < stscCount ? view.getUint32(p + 12) : chunkOffsets.length + 1;
       for (let c = firstChunk; c < nextFirst && sample < sampleCount; c++) {
         let offset = chunkOffsets[c - 1];
@@ -187,7 +192,7 @@
       if (!mdia) continue;
       const hdlr = findChild(bytes, view, mdia, 'hdlr');
       if (!hdlr || fourcc(bytes, hdlr.data + 8) !== 'vide') continue;
-      const info = parseVideoTrack(bytes, view, mdia);
+      const info = parseVideoTrack(bytes, view, mdia, file.size);
       if (info.sampleCount === 0) throw new Error(TCV.t('error.noFrames'));
       return info;
     }

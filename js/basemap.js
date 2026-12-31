@@ -54,6 +54,8 @@
       let result = 0;
       let shift = 0;
       for (;;) {
+        // Past the end every byte reads as undefined, which would never terminate the number.
+        if (this.pos >= this.end) throw new RangeError('truncated tile');
         const byte = this.bytes[this.pos++];
         result += (byte & 0x7f) * 2 ** shift;
         if (byte < 0x80) return result;
@@ -68,6 +70,7 @@
     }
     sub() {
       const length = this.varint();
+      if (length > this.end - this.pos) throw new RangeError('truncated tile');
       const reader = new Reader(this.bytes, this.pos, this.pos + length);
       this.pos += length;
       return reader;
@@ -120,6 +123,7 @@
         if (current && current.length) current.push(current[0]);
         continue;
       }
+      if (count * 2 > commands.length - i) throw new RangeError('truncated geometry');
       for (let n = 0; n < count; n++) {
         x += zigzag(commands[i++]);
         y += zigzag(commands[i++]);
