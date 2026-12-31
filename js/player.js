@@ -11,6 +11,10 @@
   // Cameras excused from group re-syncs only seek on their own once this far behind.
   const SEEK_DRIFT_S = 1;
   const PRELOAD_BEFORE_END_S = 6;
+  // Next-segment cameras open this far apart so their loading and seeking do not all hit the decoder at once.
+  const PRELOAD_STAGGER_S = 1;
+  // The clock follows the main camera only within this distance, plus any time the main thread was blocked.
+  const FOLLOW_WINDOW_S = 0.5;
   const MAX_TICK_S = 0.25;
   // Only an unreadable file should hit this; normal loading always finishes well before.
   const JOIN_TIMEOUT_S = 10;
@@ -286,7 +290,8 @@
 
     tick(now) {
       if (!this.session) return;
-      const dt = this.lastNow === null ? 0 : Math.min((now - this.lastNow) / 1000, MAX_TICK_S);
+      const elapsed = this.lastNow === null ? 0 : (now - this.lastNow) / 1000;
+      const dt = Math.min(elapsed, MAX_TICK_S);
       this.lastNow = now;
       if (!this.playing) {
         this.sync();
@@ -330,7 +335,10 @@
       const clock = this.pool.get(this.key(TCV.sessions.segmentIndexAt(this.session, this.time), this.clockCamera));
       if (clock && !this.exempt.has(this.clockCamera) && !clock.paused && !clock.seeking && clock.readyState >= 2 && clock.currentTime < clock.duration - 0.1) {
         const videoTime = segment.offset + clock.currentTime;
-        if (Math.abs(videoTime - time) < 0.5) time = videoTime;
+        // After a long frame the videos kept playing while the clock was capped; catch up instead of re-syncing backwards.
+        const ahead = videoTime - time;
+        const blocked = (elapsed - dt) * this.rate;
+        if (ahead > -FOLLOW_WINDOW_S && ahead < FOLLOW_WINDOW_S + blocked) time = videoTime;
       }
       if (time >= this.session.duration) {
         time = this.session.duration;
@@ -350,6 +358,7 @@
       const { segmentIndex, segment, local } = this.position();
       const next = segments[segmentIndex + 1];
       const keep = new Set();
+      const upcomingCameras = next ? this.cameras.filter((cam) => next.info[cam]) : [];
       for (const cam of this.cameras) {
         if (segment.info[cam]) {
           let el = this.ensure(segmentIndex, cam);
@@ -358,7 +367,8 @@
           keep.add(el.dataset.key);
           this.syncElement(el, local, cam);
         }
-        if (next && next.info[cam] && segment.duration - local < PRELOAD_BEFORE_END_S) {
+        const order = upcomingCameras.indexOf(cam);
+        if (order >= 0 && segment.duration - local < PRELOAD_BEFORE_END_S + (upcomingCameras.length - 1 - order) * PRELOAD_STAGGER_S) {
           const upcoming = this.ensure(segmentIndex + 1, cam);
           keep.add(upcoming.dataset.key);
           if (!upcoming.paused) upcoming.pause();

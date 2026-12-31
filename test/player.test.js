@@ -96,7 +96,7 @@ class FakeVideo {
   }
 }
 
-function createWorld({ fault }) {
+function createWorld({ fault, segmentCount = 1 }) {
   const world = { now: 0, duration: 60, fault, videos: [], logs: [] };
   const window = {};
   const context = {
@@ -113,12 +113,16 @@ function createWorld({ fault }) {
   }
   const TCV = context.window.TCV;
   const cams = ['front', 'back', 'left_repeater'];
-  const segment = { start: new Date(2026, 11, 30, 16, 42, 6), offset: 0, duration: world.duration, files: {}, info: {} };
-  for (const cam of cams) {
-    segment.files[cam] = { cam };
-    segment.info[cam] = { duration: world.duration, sampleCount: world.duration * 36 };
+  const segments = [];
+  for (let index = 0; index < segmentCount; index++) {
+    const segment = { start: new Date(2026, 11, 30, 16, 42 + index, 6), offset: index * world.duration, duration: world.duration, files: {}, info: {} };
+    for (const cam of cams) {
+      segment.files[cam] = { cam };
+      segment.info[cam] = { duration: world.duration, sampleCount: world.duration * 36 };
+    }
+    segments.push(segment);
   }
-  const session = { segments: [segment], duration: world.duration };
+  const session = { segments, duration: segmentCount * world.duration };
   const player = new TCV.Player({ appendChild() {} });
   player.load(session);
   player.setCameras(cams, 'front');
@@ -138,6 +142,14 @@ function createWorld({ fault }) {
         lastChange = world.now;
       }
       world.maxFreeze = Math.max(world.maxFreeze, (world.now - lastChange) / 1000);
+    }
+  };
+  // Main thread blocked: the videos keep playing but the player gets no tick.
+  world.block = (seconds) => {
+    const end = world.now + seconds * 1000;
+    while (world.now < end) {
+      world.now += STEP_MS;
+      for (const video of world.videos) video.step(STEP_MS / 1000);
     }
   };
   return world;
@@ -190,4 +202,40 @@ test('the main camera stalling for good does not freeze playback', () => {
   assert.ok(world.player.time >= 45, `playback froze at ${world.player.time.toFixed(2)} s`);
   // Nothing else can vouch for the clock, so this waits out the full join timeout once.
   assert.ok(world.maxFreeze < 12, `playback stood still for ${world.maxFreeze.toFixed(1)} s`);
+});
+
+test('a blocked main thread does not jump playback backwards', () => {
+  const world = createWorld({ fault: () => 'ok' });
+  world.player.play();
+  world.run(10);
+  const before = world.player.time;
+  world.block(1);
+  world.run(5);
+  assert.ok(!world.logs.some((line) => line.includes('re-sync')), world.logs.join('\n'));
+  assert.ok(world.player.time >= before + 5.5, `clock ${world.player.time.toFixed(2)} after ${before.toFixed(2)}`);
+});
+
+test('the next segment is preloaded one camera at a time', () => {
+  const world = createWorld({ fault: () => 'ok', segmentCount: 2 });
+  world.player.play();
+  const created = [];
+  const seen = new Set();
+  const end = 70 * 1000;
+  while (world.now < end && world.player.playing) {
+    world.now += STEP_MS;
+    for (const video of world.videos) video.step(STEP_MS / 1000);
+    world.player.tick(world.now);
+    for (const [key] of world.player.pool) {
+      if (key.startsWith('1|') && !seen.has(key)) {
+        seen.add(key);
+        created.push({ key, time: world.player.time });
+      }
+    }
+  }
+  assert.strictEqual(created.length, 3, JSON.stringify(created));
+  for (let i = 1; i < created.length; i++) {
+    assert.ok(created[i].time - created[i - 1].time >= 0.5, JSON.stringify(created));
+  }
+  assert.ok(created.every(({ time }) => time <= 60 - 6 + 0.1), JSON.stringify(created));
+  assert.ok(world.player.time >= 69, `time ${world.player.time}`);
 });
