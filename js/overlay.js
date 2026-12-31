@@ -356,7 +356,7 @@
     };
     if (options.showTime && info.realTime) {
       const size = measureTime(ctx, info);
-      add('time', size.w, size.h, () => margin, () => margin);
+      add('time', size.w, size.h, (w) => (W - w) / 2, () => margin);
     }
     if (options.showHud && info.telemetry) add('hud', HUD_W, HUD_H, (w) => (W - w) / 2, (h) => H - margin - h);
     if (options.showMap && info.track && info.track.length > 1) {
