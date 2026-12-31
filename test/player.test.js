@@ -13,7 +13,8 @@ const SEEK_MS = 50;
 const MAX_FREEZE_S = 5;
 
 // Fake media element: plays at playbackRate, seeks take SEEK_MS, and `fault` decides whether
-// the media time it is at can be decoded ('ok', 'stall' or 'error').
+// the media time it is at can be decoded ('ok', 'stall', 'dip', 'slow' or 'error'). 'slow' plays at half speed. 'dip' reports
+// HAVE_CURRENT_DATA for a moment while still playing, as when another <video> starts loading.
 class FakeVideo {
   constructor(world) {
     this.world = world;
@@ -88,10 +89,11 @@ class FakeVideo {
       this.readyState = 2;
       return;
     }
-    this.readyState = 4;
+    this.readyState = fault === 'dip' ? 2 : 4;
     if (!this.paused && this.media < this.duration) {
-      this.media = Math.min(this.duration, this.media + dt * this.playbackRate);
-      this.frames += dt * this.playbackRate * 36;
+      const speed = fault === 'slow' ? 0.5 : 1;
+      this.media = Math.min(this.duration, this.media + dt * this.playbackRate * speed);
+      this.frames += dt * this.playbackRate * speed * 36;
     }
   }
 }
@@ -238,4 +240,31 @@ test('the next segment is preloaded one camera at a time', () => {
   }
   assert.ok(created.every(({ time }) => time <= 60 - 6 + 0.1), JSON.stringify(created));
   assert.ok(world.player.time >= 69, `time ${world.player.time}`);
+});
+
+test('a momentary readyState dip does not re-sync every camera', () => {
+  // Logged on a real machine: each next-segment preload briefly dropped one playing camera to readyState 2.
+  const world = createWorld({ fault: (cam, t) => (cam === 'back' && t >= 20 && t < 20.1 ? 'dip' : 'ok') });
+  world.player.play();
+  world.run(30);
+  assert.ok(!world.logs.some((line) => line.includes('re-sync')), world.logs.join('\n'));
+});
+
+test('a camera that keeps playing with readyState 2 does not force a re-sync', () => {
+  // Logged on a real machine: readyState stayed 2 for over 0.5 s during a preload while media time kept advancing.
+  const world = createWorld({ fault: (cam, t) => (cam === 'back' && t >= 20 && t < 22 ? 'dip' : 'ok') });
+  world.player.play();
+  world.run(30);
+  assert.ok(!world.logs.some((line) => line.includes('re-sync')), world.logs.join('\n'));
+});
+
+test('a side camera falling slightly behind is corrected alone', () => {
+  // Logged on a real machine: opening the next segment's decoders set one side camera back about 0.3 s.
+  const world = createWorld({ fault: (cam, t) => (cam === 'back' && t >= 20 && t < 20.8 ? 'slow' : 'ok') });
+  world.player.play();
+  world.run(30);
+  assert.ok(!world.logs.some((line) => line.includes('re-sync')), world.logs.join('\n'));
+  assert.ok(world.maxFreeze < 0.1, `playback stood still for ${world.maxFreeze.toFixed(2)} s`);
+  const el = world.player.currentElement('back');
+  assert.ok(Math.abs(el.currentTime - world.player.time) < 0.1, `back at ${el.currentTime.toFixed(2)}, clock ${world.player.time.toFixed(2)}`);
 });

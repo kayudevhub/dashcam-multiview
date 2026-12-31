@@ -4,11 +4,17 @@
   const TCV = window.TCV;
   const U = TCV.util;
 
-  // Drift under RESYNC is corrected by nudging playback speed; beyond it every camera is re-synced together.
+  // Drift under RESYNC is corrected by nudging playback speed. Beyond it the main camera re-syncs every camera
+  // together; another camera seeks on its own, and forces a group re-sync only past SEEK_DRIFT_S.
   const NUDGE_DRIFT_S = 0.1;
   const RESYNC_DRIFT_S = 0.3;
+  // A camera seeking on its own aims this far ahead so it does not land behind again while the others play on.
+  const SOLO_SEEK_LEAD_S = 0.15;
+  // A playing camera reporting too little data (e.g. while another file starts loading) only forces a re-sync
+  // once it stays that way this long without its media time moving on; a real stall also shows up as drift.
+  const STARVE_GRACE_MS = 500;
   const NUDGE_FACTOR = 0.1;
-  // Cameras excused from group re-syncs only seek on their own once this far behind.
+  // Excused cameras seek on their own only once this far out; other side cameras force a group re-sync past it.
   const SEEK_DRIFT_S = 1;
   const PRELOAD_BEFORE_END_S = 6;
   // Next-segment cameras open this far apart so their loading and seeking do not all hit the decoder at once.
@@ -65,6 +71,8 @@
       this.snapshots = new WeakMap();
       this.seekStarted = new WeakMap();
       this.health = new WeakMap();
+      // Per <video>: when (and at which media time) it started reporting too little data during playback.
+      this.starvingSince = new WeakMap();
       // Per camera: last frame before a jump, shown until a freshly loaded file can draw.
       this.bridge = new Map();
       // Per camera: when its element was last rebuilt after a decode error.
@@ -173,6 +181,7 @@
 
     // Cameras start together only once all of them are positioned and buffered.
     startJoin() {
+      this.starvingSince = new WeakMap();
       this.phase = 'join';
       this.phaseWaited = 0;
     }
@@ -222,10 +231,32 @@
       for (const { cam, el } of this.groupElements()) {
         if (!el) return cam;
         if (local >= (el.duration || Infinity) - END_MARGIN_S) continue;
-        const starving = el.seeking || el.readyState < 3;
-        if (starving || Math.abs(el.currentTime - local) > RESYNC_DRIFT_S) return cam;
+        const limit = cam === this.clockCamera ? RESYNC_DRIFT_S : SEEK_DRIFT_S;
+        if (this.isStarving(el) || Math.abs(el.currentTime - local) > limit) return cam;
       }
       return null;
+    }
+
+    isStarving(el) {
+      if (!el.seeking && el.readyState >= 3) {
+        this.starvingSince.delete(el);
+        return false;
+      }
+      const now = performance.now();
+      const since = this.starvingSince.get(el);
+      if (since === undefined) {
+        this.starvingSince.set(el, { at: now, media: el.currentTime });
+        return false;
+      }
+      // A side camera's own seek gets as long as the seek watchdog before it holds up everyone.
+      if (now - since.at < (el.seeking ? SEEK_WATCHDOG_MS : STARVE_GRACE_MS)) return false;
+      // Chrome can report HAVE_CURRENT_DATA for seconds while frames still play; only a camera that stopped counts.
+      const expected = ((now - since.at) / 1000) * el.playbackRate;
+      if (!el.seeking && el.currentTime - since.media >= expected * 0.5) {
+        this.starvingSince.set(el, { at: now, media: el.currentTime });
+        return false;
+      }
+      return true;
     }
 
     resync(cam) {
@@ -412,14 +443,19 @@
       let rate = this.rate;
       const drift = el.currentTime - local;
       if (!el.seeking) {
-        // Grouped cameras beyond RESYNC_DRIFT_S are handled by a group re-sync instead.
-        if (this.exempt.has(cam) && Math.abs(drift) > SEEK_DRIFT_S) this.seekElement(el, local);
-        else if (Math.abs(drift) > NUDGE_DRIFT_S) rate = this.rate * (drift > 0 ? 1 - NUDGE_FACTOR : 1 + NUDGE_FACTOR);
+        // The main camera beyond RESYNC_DRIFT_S is handled by a group re-sync instead.
+        const soloLimit = this.exempt.has(cam) ? SEEK_DRIFT_S : RESYNC_DRIFT_S;
+        if (cam !== this.clockCamera && Math.abs(drift) > soloLimit) {
+          this.seekElement(el, Math.min(local + SOLO_SEEK_LEAD_S * this.rate, Math.max(0, duration - 0.01)));
+        } else if (Math.abs(drift) > NUDGE_DRIFT_S) rate = this.rate * (drift > 0 ? 1 - NUDGE_FACTOR : 1 + NUDGE_FACTOR);
       }
       if (el.playbackRate !== rate) el.playbackRate = rate;
     }
 
     seekElement(el, time) {
+      // A seek is not playback progress: a camera stuck despite its own seeks must still count as starving.
+      const starving = this.starvingSince.get(el);
+      if (starving) starving.media += time - el.currentTime;
       this.captureSnapshot(el);
       this.health.delete(el);
       this.seekStarted.set(el, performance.now());
