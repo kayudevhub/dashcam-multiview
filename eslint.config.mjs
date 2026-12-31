@@ -25,6 +25,12 @@ export default [
     },
   },
   {
+    files: ['test/**/*.js'],
+    ...js.configs.recommended,
+    languageOptions: { ecmaVersion: 2022, sourceType: 'commonjs', globals: { ...globals.node } },
+    rules: { ...js.configs.recommended.rules, 'prefer-const': 'error', 'no-var': 'error' },
+  },
+  {
     files: ['eslint.config.mjs'],
     ...js.configs.recommended,
     languageOptions: { sourceType: 'module', globals: { ...globals.node } },

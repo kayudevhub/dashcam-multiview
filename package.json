@@ -4,7 +4,8 @@
   "description": "Dev tooling only; the app itself has no dependencies and runs from file://.",
   "scripts": {
     "lint": "eslint .",
-    "lint:fix": "eslint . --fix"
+    "lint:fix": "eslint . --fix",
+    "test": "node --test test/"
   },
   "devDependencies": {
     "@eslint/css": "^2.0.1",

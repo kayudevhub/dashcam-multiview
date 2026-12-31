@@ -31,6 +31,11 @@
   const MIN_FRAME_RATIO = 0.5;
   // Snapshots only bridge a seek, so a reduced copy is enough and keeps each seek cheap.
   const SNAPSHOT_MAX_WIDTH = 1280;
+  // Once the main camera is ready, a camera still not ready (or not moving) after this long is
+  // stuck, e.g. a hardware decoder hung on one stretch of one file, and stops holding the rest.
+  const STRAGGLER_S = 3;
+  // A camera whose decoder reports an error is rebuilt once; another error this soon excuses it.
+  const ERROR_REBUILD_WINDOW_MS = 10000;
 
   class Player {
     constructor(host) {
@@ -58,6 +63,38 @@
       this.health = new WeakMap();
       // Per camera: last frame before a jump, shown until a freshly loaded file can draw.
       this.bridge = new Map();
+      // Per camera: when its element was last rebuilt after a decode error.
+      this.errorRebuilt = new Map();
+    }
+
+    // Diagnostics for playback problems that only show on some machines; read them in the console.
+    log(event, cam, el, extra) {
+      const detail = { at: U.formatTime(TCV.sessions.realTimeAt(this.session, this.time)), time: +this.time.toFixed(2) };
+      if (el) {
+        Object.assign(detail, {
+          media: +el.currentTime.toFixed(2),
+          readyState: el.readyState,
+          networkState: el.networkState,
+          seeking: el.seeking,
+          paused: el.paused,
+        });
+        if (el.error) detail.error = `${el.error.code} ${el.error.message || ''}`.trim();
+      }
+      console.info(`[player] ${event} ${cam || ''}`.trim(), JSON.stringify({ ...detail, ...extra }));
+    }
+
+    excuse(cam, reason) {
+      if (this.exempt.has(cam)) return;
+      this.exempt.add(cam);
+      this.log(`excused (${reason})`, cam, this.currentElement(cam));
+    }
+
+    // Cameras holding up the group that fail `isOk`, once the main camera itself passes it.
+    stragglers(isOk) {
+      const group = this.groupElements();
+      const clock = group.find(({ cam }) => cam === this.clockCamera);
+      if (clock && !isOk(clock.el)) return [];
+      return group.filter(({ el }) => !isOk(el)).map(({ cam }) => cam);
     }
 
     // True while playback is held for the cameras to load and line up.
@@ -150,26 +187,29 @@
         .map((cam) => ({ cam, el: this.pool.get(this.key(segmentIndex, cam)) }));
     }
 
-    allReady() {
+    isReady(el) {
+      if (!el || el.seeking) return false;
       const { local } = this.position();
-      return this.groupElements().every(({ el }) => {
-        if (!el || el.seeking) return false;
-        const duration = el.duration || Infinity;
-        const target = Math.min(local, Math.max(0, duration - 0.01));
-        // HAVE_ENOUGH_DATA: the browser expects to play through without stalling.
-        const minState = local < duration - END_MARGIN_S ? 4 : 2;
-        return el.readyState >= minState && Math.abs(el.currentTime - target) <= JOIN_TOLERANCE_S;
-      });
+      const duration = el.duration || Infinity;
+      const target = Math.min(local, Math.max(0, duration - 0.01));
+      // HAVE_ENOUGH_DATA: the browser expects to play through without stalling.
+      const minState = local < duration - END_MARGIN_S ? 4 : 2;
+      return el.readyState >= minState && Math.abs(el.currentTime - target) <= JOIN_TOLERANCE_S;
+    }
+
+    isAdvancing(el) {
+      if (!el) return false;
+      if (this.position().local >= (el.duration || Infinity) - END_MARGIN_S) return true;
+      const startedAt = this.startMedia.get(el);
+      return !el.paused && startedAt !== undefined && el.currentTime >= startedAt + START_ADVANCE_S;
+    }
+
+    allReady() {
+      return this.groupElements().every(({ el }) => this.isReady(el));
     }
 
     allAdvancing() {
-      const { local } = this.position();
-      return this.groupElements().every(({ el }) => {
-        if (!el) return false;
-        if (local >= (el.duration || Infinity) - END_MARGIN_S) return true;
-        const startedAt = this.startMedia.get(el);
-        return !el.paused && startedAt !== undefined && el.currentTime >= startedAt + START_ADVANCE_S;
-      });
+      return this.groupElements().every(({ el }) => this.isAdvancing(el));
     }
 
     // Returns the camera that has fallen out of step with the clock, or null.
@@ -190,9 +230,10 @@
       history.push(now);
       this.resyncHistory.set(cam, history);
       if (history.length >= EXEMPT_COUNT) {
-        this.exempt.add(cam);
+        this.excuse(cam, `${EXEMPT_COUNT} re-syncs`);
         return;
       }
+      this.log('re-sync', cam, this.currentElement(cam));
       this.startJoin();
     }
 
@@ -254,7 +295,12 @@
       if (this.phase === 'join') {
         this.sync();
         this.phaseWaited += dt;
+        if (this.phaseWaited >= STRAGGLER_S) {
+          for (const cam of this.stragglers((el) => this.isReady(el))) this.excuse(cam, 'not ready');
+        }
         if (this.allReady() || this.phaseWaited >= JOIN_TIMEOUT_S) {
+          // Includes the main camera: the clock then runs on wall time instead of waiting forever.
+          for (const { cam, el } of this.groupElements()) if (!this.isReady(el)) this.excuse(cam, 'join timed out');
           this.phase = 'start';
           this.phaseWaited = 0;
           this.sync();
@@ -264,12 +310,16 @@
       if (this.phase === 'start') {
         this.sync();
         this.phaseWaited += dt;
+        if (this.phaseWaited >= STRAGGLER_S) {
+          for (const cam of this.stragglers((el) => this.isAdvancing(el))) this.excuse(cam, 'not moving');
+        }
         if (this.allAdvancing() || this.phaseWaited >= JOIN_TIMEOUT_S) {
+          for (const { cam, el } of this.groupElements()) if (!this.isAdvancing(el)) this.excuse(cam, 'start timed out');
           this.phase = 'run';
           // Restart the clock from the main camera so it matches what is on screen.
           const { segment } = this.position();
           const clock = this.pool.get(this.key(TCV.sessions.segmentIndexAt(this.session, this.time), this.clockCamera));
-          if (clock && clock.readyState >= 2) this.time = Math.min(this.session.duration, segment.offset + clock.currentTime);
+          if (clock && !this.exempt.has(this.clockCamera) && clock.readyState >= 2) this.time = Math.min(this.session.duration, segment.offset + clock.currentTime);
         }
         return;
       }
@@ -278,7 +328,7 @@
       // Follow the main camera's decoder so the clock never runs ahead of what is on screen.
       const { segment } = this.position();
       const clock = this.pool.get(this.key(TCV.sessions.segmentIndexAt(this.session, this.time), this.clockCamera));
-      if (clock && !clock.paused && !clock.seeking && clock.readyState >= 2 && clock.currentTime < clock.duration - 0.1) {
+      if (clock && !this.exempt.has(this.clockCamera) && !clock.paused && !clock.seeking && clock.readyState >= 2 && clock.currentTime < clock.duration - 0.1) {
         const videoTime = segment.offset + clock.currentTime;
         if (Math.abs(videoTime - time) < 0.5) time = videoTime;
       }
@@ -303,6 +353,7 @@
       for (const cam of this.cameras) {
         if (segment.info[cam]) {
           let el = this.ensure(segmentIndex, cam);
+          if (el.error) el = this.recoverError(el, segmentIndex, cam, local);
           if (this.playing && this.phase === 'run') el = this.checkHealth(el, segmentIndex, cam);
           keep.add(el.dataset.key);
           this.syncElement(el, local, cam);
@@ -342,6 +393,7 @@
       const started = this.seekStarted.get(el);
       if (el.seeking && started && performance.now() - started > SEEK_WATCHDOG_MS) {
         // Pausing lets the hung seek complete; the next sync resumes playback.
+        this.log('seek hung, pausing', cam, el);
         this.seekStarted.delete(el);
         el.pause();
         return;
@@ -400,11 +452,26 @@
       // Skip windows that contained a jump, where media time does not match wall time.
       if (advanced < 1 || Math.abs(advanced - expected) > expected * 0.5) return el;
       if (frames - record.frames >= advanced * fps * MIN_FRAME_RATIO) return el;
+      this.log('rebuild (slow decode)', cam, el, { fps: +((frames - record.frames) / advanced).toFixed(1) });
       return this.rebuild(el, segmentIndex, cam);
     }
 
-    rebuild(el, segmentIndex, cam) {
-      const time = el.currentTime;
+    // A decode error leaves the element dead; rebuild it once, and excuse the camera if it fails again.
+    recoverError(el, segmentIndex, cam, local) {
+      const now = performance.now();
+      const last = this.errorRebuilt.get(cam);
+      if (last !== undefined && now - last < ERROR_REBUILD_WINDOW_MS) {
+        if (!this.exempt.has(cam)) this.log('decode error again', cam, el);
+        this.excuse(cam, 'decode error');
+        return el;
+      }
+      this.log('decode error, rebuilding', cam, el);
+      this.errorRebuilt.set(cam, now);
+      // Resume at the clock, not where it failed, so a bad stretch is not decoded again.
+      return this.rebuild(el, segmentIndex, cam, Math.min(local, Math.max(0, (el.duration || Infinity) - 0.01)));
+    }
+
+    rebuild(el, segmentIndex, cam, time = el.currentTime) {
       this.captureSnapshot(el);
       const snapshot = this.snapshots.get(el);
       this.dispose(el);
