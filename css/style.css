@@ -264,6 +264,7 @@ svg .fill { fill: currentColor; stroke: none; }
 .lg-speed { background: var(--accent); }
 .lg-brake { background: var(--danger); }
 .lg-blinker { background: var(--warn); }
+.lg-autopilot { background: var(--ok); }
 .range-text { margin-left: auto; color: var(--muted); font-family: var(--mono); }
 
 

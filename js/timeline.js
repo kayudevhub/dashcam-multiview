@@ -1,5 +1,5 @@
 'use strict';
-// Canvas timeline: speed graph, brake / blinker events, segment ticks, in/out range and playhead.
+// Canvas timeline: speed graph, driver-assist spans, brake / blinker events, segment ticks, in/out range and playhead.
 (function () {
   const TCV = window.TCV;
   const U = TCV.util;
@@ -11,6 +11,8 @@
     speedLine: '#4f7bff',
     brake: '#ff4d4f',
     blinker: '#f5a524',
+    autopilotFill: 'rgba(54,210,122,0.13)',
+    autopilotLine: '#36d27a',
     range: 'rgba(79,123,255,0.14)',
     rangeEdge: '#4f7bff',
     outside: 'rgba(0,0,0,0.55)',
@@ -19,6 +21,7 @@
     hover: 'rgba(255,255,255,0.35)',
   };
   const FONT = '"Segoe UI", "Microsoft JhengHei", system-ui, sans-serif';
+  const AUTOPILOT_GAP_S = 1;
 
   class Timeline {
     constructor(canvas, { onSeek }) {
@@ -95,16 +98,23 @@
       const speed = new Float32Array(width);
       const brake = new Uint8Array(width);
       const blinker = new Uint8Array(width);
+      const autopilot = new Uint8Array(width);
       if (count) {
         const duration = this.session.duration;
-        for (const record of telemetry.records) {
-          const px = Math.min(width - 1, Math.floor((record.t / duration) * width));
+        const pxOf = (t) => Math.min(width - 1, Math.floor((t / duration) * width));
+        telemetry.records.forEach((record, i) => {
+          const px = pxOf(record.t);
           if (record.speed > speed[px]) speed[px] = record.speed;
           if (record.brake) brake[px] = 1;
           if (record.blinkerLeft || record.blinkerRight) blinker[px] = 1;
-        }
+          if (!TCV.overlay.AUTOPILOT[record.autopilot]) return;
+          // Fill up to the next record so the span stays continuous when records are sparser than pixels.
+          const next = telemetry.records[i + 1];
+          const end = next && next.t - record.t <= AUTOPILOT_GAP_S ? pxOf(next.t) : px;
+          autopilot.fill(1, px, end + 1);
+        });
       }
-      this.graphCache = { width, count, speed, brake, blinker, maxSpeed: telemetry ? Math.max(telemetry.maxSpeed, 5) : 1 };
+      this.graphCache = { width, count, speed, brake, blinker, autopilot, maxSpeed: telemetry ? Math.max(telemetry.maxSpeed, 5) : 1 };
       return this.graphCache;
     }
 
@@ -131,6 +141,22 @@
       // Speed graph
       const graph = this.buildGraph(W);
       if (graph.count) {
+        // Driver-assist spans: tinted band behind the speed graph plus a solid line along the top.
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(0, trackTop, W, trackH, 6 * dpr);
+        ctx.clip();
+        for (let x = 0; x < W; x++) {
+          if (!graph.autopilot[x]) continue;
+          let end = x;
+          while (end + 1 < W && graph.autopilot[end + 1]) end++;
+          ctx.fillStyle = COLORS.autopilotFill;
+          ctx.fillRect(x, trackTop, end - x + 1, trackH);
+          ctx.fillStyle = COLORS.autopilotLine;
+          ctx.fillRect(x, trackTop, end - x + 1, 2 * dpr);
+          x = end;
+        }
+        ctx.restore();
         ctx.beginPath();
         ctx.moveTo(0, trackTop + trackH);
         for (let x = 0; x < W; x++) {
