@@ -22,8 +22,13 @@
   const BLINK_PERIOD_MS = 700;
   const HUD_W = 440;
   const HUD_H = 100;
-  // Both cards share one height so they read as a matching set.
-  const TIME_H = HUD_H;
+  // Compact time card: date over time, with the GPS position on an extra line when known.
+  const TIME_H = 68;
+  const TIME_H_GPS = 88;
+  const TIME_PAD = 14;
+  const TIME_FONT = 32;
+  const DATE_FONT = 13;
+  const COORDS_FONT = 12;
   // GPS panel size and the span the track is fitted to, in 1920-wide reference units.
   const MAP_PANEL = 220;
   const MAP_FIT = 180;
@@ -54,36 +59,40 @@
     return `${U.formatDate(date).replace(/-/g, '/')} ${TCV.t('date.weekdays')[date.getDay()]}`;
   }
 
+  function coordsLabel(record) {
+    return `${record.lat.toFixed(5)}, ${record.lon.toFixed(5)}`;
+  }
+
   // Size of the time panel in reference units (s = 1); fixed-width samples keep it from jittering.
+  // Stacked as date, time, then GPS position.
   function measureTime(ctx, info) {
     const gps = hasFix(info.telemetry);
-    ctx.font = `500 38px ${FONT}`;
+    ctx.font = `500 ${TIME_FONT}px ${FONT}`;
     const timeWidth = ctx.measureText('00:00:00').width;
-    ctx.font = `400 14px ${FONT}`;
+    ctx.font = `400 ${DATE_FONT}px ${FONT}`;
     // Widest weekday of the current language, so the panel width never jitters day to day.
     const dateWidth = Math.max(...TCV.t('date.weekdays').map((day) => ctx.measureText(`0000/00/00 ${day}`).width));
-    ctx.font = `400 12px ${FONT}`;
-    const coordsWidth = gps ? ctx.measureText('-000.00000').width + 24 : 0;
-    return { w: 18 + Math.max(timeWidth, dateWidth) + coordsWidth + 16, h: TIME_H, gps };
+    ctx.font = `400 ${COORDS_FONT}px ${FONT}`;
+    const coordsWidth = gps ? ctx.measureText('-00.00000, -000.00000').width : 0;
+    return { w: 2 * TIME_PAD + Math.max(timeWidth, dateWidth, coordsWidth), h: gps ? TIME_H_GPS : TIME_H, gps };
   }
 
   function drawTime(ctx, s, x, y, info) {
-    const { w, gps } = measureTime(ctx, info);
-    panel(ctx, x, y, w * s, TIME_H * s, 14 * s);
+    const { w, h, gps } = measureTime(ctx, info);
+    panel(ctx, x, y, w * s, h * s, 12 * s);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = TEXT;
-    ctx.font = `500 ${38 * s}px ${FONT}`;
-    ctx.fillText(U.formatTime(info.realTime), x + 18 * s, y + 52 * s);
+    const left = x + TIME_PAD * s;
     ctx.fillStyle = SUB;
-    ctx.font = `400 ${14 * s}px ${FONT}`;
-    ctx.fillText(dateLabel(info.realTime), x + 18 * s, y + 78 * s);
+    ctx.font = `400 ${DATE_FONT * s}px ${FONT}`;
+    ctx.fillText(dateLabel(info.realTime), left, y + 24 * s);
+    ctx.fillStyle = TEXT;
+    ctx.font = `500 ${TIME_FONT * s}px ${FONT}`;
+    ctx.fillText(U.formatTime(info.realTime), left, y + 56 * s);
     if (gps) {
-      const record = info.telemetry;
-      ctx.textAlign = 'right';
-      ctx.font = `400 ${12 * s}px ${FONT}`;
-      ctx.fillText(record.lat.toFixed(5), x + (w - 16) * s, y + 46 * s);
-      ctx.fillText(record.lon.toFixed(5), x + (w - 16) * s, y + 66 * s);
+      ctx.fillStyle = SUB;
+      ctx.font = `400 ${COORDS_FONT * s}px ${FONT}`;
+      ctx.fillText(coordsLabel(info.telemetry), left, y + 76 * s);
     }
   }
 
