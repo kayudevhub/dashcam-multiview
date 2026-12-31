@@ -26,14 +26,28 @@
       id: 'pip',
       build(main, cams) {
         const result = single(main);
-        const rest = others(main, cams);
-        const n = rest.length;
-        if (!n) return result;
-        const h = Math.min(0.42 * V, (result.height - PIP_MARGIN * (n + 1)) / n);
+        const h = 0.42 * V;
         const w = h * ASPECT;
-        rest.forEach((cam, i) => {
-          result.cells.push({ cam, x: result.width - PIP_MARGIN - w, y: PIP_MARGIN + i * (h + PIP_MARGIN), w, h, inset: true });
-        });
+        const left = PIP_MARGIN;
+        const right = result.width - PIP_MARGIN - w;
+        const row = (i) => PIP_MARGIN + i * (h + PIP_MARGIN);
+        // Side cameras sit on their own side at the top and the rear camera bottom-right;
+        // when another camera is main, the front camera takes that camera's slot.
+        const slots = {
+          left_repeater: [left, row(0)],
+          left_pillar: [left, row(1)],
+          right_repeater: [right, row(0)],
+          right_pillar: [right, row(1)],
+          back: [right, result.height - PIP_MARGIN - h],
+        };
+        if (main !== 'front' && slots[main]) {
+          slots.front = slots[main];
+          delete slots[main];
+        }
+        for (const cam of others(main, cams)) {
+          const slot = slots[cam];
+          if (slot) result.cells.push({ cam, x: slot[0], y: slot[1], w, h, inset: true });
+        }
         return result;
       },
     },
