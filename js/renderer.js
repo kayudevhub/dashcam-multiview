@@ -44,14 +44,22 @@
     return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
   }
 
-  // Pushes the label below any overlay panel covering it, as long as it stays inside its cell.
-  function placeLabel(label, panels, cellBottom, gap) {
-    for (let pass = 0; pass < panels.length; pass++) {
-      const blocker = panels.find((p) => intersects(label, p));
+  // Moves the label off anything covering it while keeping it inside its cell: beside an inset
+  // camera drawn on top (PIP corners), below an overlay panel.
+  function placeLabel(label, panels, insets, cell, gap) {
+    const blockers = insets.concat(panels);
+    for (let pass = 0; pass < blockers.length; pass++) {
+      const blocker = blockers.find((b) => intersects(label, b));
       if (!blocker) break;
-      const below = blocker.y + blocker.h + gap;
-      if (below + label.h > cellBottom) break;
-      label.y = below;
+      if (insets.includes(blocker)) {
+        const beside = blocker.x + blocker.w + gap;
+        if (beside + label.w > cell.x + cell.w) break;
+        label.x = beside;
+      } else {
+        const below = blocker.y + blocker.h + gap;
+        if (below + label.h > cell.y + cell.h) break;
+        label.y = below;
+      }
     }
     return label;
   }
@@ -82,7 +90,8 @@
     const scale = W / layout.width;
     const s = TCV.overlay.baseScale(W, H, options);
     const panels = TCV.overlay.layoutPanels(ctx, W, H, info, options);
-    for (const cell of layout.cells) {
+    const rects = layout.cells.map((c) => ({ x: c.x * scale, y: c.y * scale, w: c.w * scale, h: c.h * scale }));
+    for (const [index, cell] of layout.cells.entries()) {
       const x = cell.x * scale;
       const y = cell.y * scale;
       const w = cell.w * scale;
@@ -112,7 +121,9 @@
       if (options.showLabels && cell.cam && layout.cells.length > 1) {
         const text = TCV.cameraLabel(cell.cam);
         const size = labelSize(ctx, text, s);
-        const label = placeLabel({ x: x + 12 * s, y: y + 12 * s, w: size.w, h: size.h }, panels, y + h, 8 * s);
+        // Insets drawn after this cell sit on top of it and would hide its label.
+        const insets = rects.filter((_, j) => j > index && layout.cells[j].inset);
+        const label = placeLabel({ x: x + 12 * s, y: y + 12 * s, w: size.w, h: size.h }, panels, insets, rects[index], 8 * s);
         drawLabel(ctx, text, label.x, label.y, s);
       }
     }
